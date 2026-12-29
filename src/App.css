@@ -203,3 +203,15 @@
   color: #f5f5f5;
   text-decoration: underline;
 }
+
+.hud-pill {
+  font-family: source-code-pro, Menlo, Monaco, Consolas, "Courier New", monospace;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #3f3f4d;
+  color: #e4e4e7;
+  background: #181822;
+}
