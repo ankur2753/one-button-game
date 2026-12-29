@@ -2,53 +2,68 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import './App.css';
 
 type WeaponId = 1 | 2 | 3 | 4 | 5 | 6;
+type ActiveWeapon = WeaponId | 0; // 0 = expired / weak fallback spark
 type GamePhase = 'idle' | 'playing' | 'gameover';
 type GhostRole = 'blinky' | 'pinky' | 'inky' | 'clyde';
 type ControlMode = 'auto' | 'gyro';
 
 interface WeaponDef {
-  id: WeaponId;
+  id: ActiveWeapon;
   name: string;
   color: string;
+  duration: number;
   summary: string;
 }
 
-const WEAPONS: Record<WeaponId, WeaponDef> = {
+const WEAPONS: Record<ActiveWeapon, WeaponDef> = {
+  0: {
+    id: 0,
+    name: 'Unarmed (Roll!)',
+    color: '#71717a',
+    duration: 0,
+    summary: 'Weapon spent. Roll the die for your next weapon.',
+  },
   1: {
     id: 1,
     name: 'Pea Shooter',
     color: '#34d399',
+    duration: 8.0,
     summary: 'Steady auto-aim shots at the closest dot.',
   },
   2: {
     id: 2,
     name: 'Machine Gun',
     color: '#fbbf24',
-    summary: 'Rapid spray of bullets toward nearby dots.',
+    duration: 7.0,
+    summary: 'Rapid mid-range spray with spread.',
   },
   3: {
     id: 3,
     name: 'Spinning Sword',
     color: '#38bdf8',
-    summary: 'Blade swings in a circle and slices close dots.',
+    duration: 6.5,
+    summary: 'Close-range spinning blade that slices dots.',
   },
   4: {
     id: 4,
     name: 'Bubblegum',
     color: '#ec4899',
-    summary: 'Sticky pink globs freeze dots in place.',
+    duration: 7.5,
+    summary: 'Sticky pink globs slow and freeze dots.',
   },
   5: {
     id: 5,
     name: 'Laser Beam',
     color: '#a78bfa',
-    summary: 'Piercing beam zaps every dot in a line.',
+    duration: 6.0,
+    summary: 'Mid-range piercing beam through a line of dots.',
   },
   6: {
     id: 6,
     name: 'Nova Burst',
     color: '#fb7185',
-    summary: 'Shockwave pushes and damages everything nearby.',
+    duration: 4.5,
+    summary: 'Short-lived shockwave that clears breathing room.',
   },
 };
 
@@ -71,8 +86,8 @@ const START_Y = ARENA_H / 2;
 const PLAYER_R = 13;
 const PLAYER_SPEED = 94;
 const MAX_HP = 5;
-const ROLL_COOLDOWN = 2.0;
-const ROLL_ANIM_TIME = 0.42;
+const ROLL_COOLDOWN = 1.5;
+const ROLL_ANIM_TIME = 0.4;
 const BEST_SCORE_KEY = 'portfolio_dice_game_best';
 const CARDINAL_DIRS: readonly [number, number][] = [
   [1, 0],
@@ -81,41 +96,34 @@ const CARDINAL_DIRS: readonly [number, number][] = [
   [0, -1],
 ];
 
-const ROLE_META: Record<
-  GhostRole,
-  { color: string; r: number; speed: number; baseHp: number; corner: [number, number] }
-> = {
+const ROLE_META: Record<GhostRole, { color: string; r: number; speed: number; baseHp: number }> = {
   // Chaser: targets player's current tile
   blinky: {
     color: '#fb7185',
     r: 11,
     speed: 62,
     baseHp: 2,
-    corner: [GRID_COLS - 1, 0],
   },
-  // Ambusher: targets 3 tiles ahead of player's direction
+  // Ambusher: targets ahead of player's heading, switches to direct chase when close
   pinky: {
     color: '#f9a8d4',
     r: 11,
     speed: 66,
     baseHp: 2,
-    corner: [0, 0],
   },
-  // Flanker: doubles vector from nearest Blinky to 2 tiles ahead of player
+  // Flanker: pincer vector around player using nearest Blinky
   inky: {
     color: '#2dd4bf',
     r: 12,
     speed: 58,
     baseHp: 3,
-    corner: [GRID_COLS - 1, GRID_ROWS - 1],
   },
-  // Shy wanderer: chases when far, scatters to bottom-left corner when close
+  // Interceptor: chases when far, loops perpendicular around the player when close
   clyde: {
     color: '#fbbf24',
     r: 9,
     speed: 74,
     baseHp: 1,
-    corner: [0, GRID_ROWS - 1],
   },
 };
 
@@ -201,7 +209,9 @@ interface GameState {
   wanderTimer: number;
   playerDirX: number;
   playerDirY: number;
-  weapon: WeaponId;
+  weapon: ActiveWeapon;
+  weaponTimer: number;
+  lastDieFace: WeaponId;
   rolling: boolean;
   rollTimer: number;
   rollDisplayFace: WeaponId;
@@ -212,7 +222,6 @@ interface GameState {
   swordAngle: number;
   nextEnemyId: number;
   invulnTimer: number;
-  scatterMode: boolean;
   enemies: Enemy[];
   projectiles: Projectile[];
   lasers: LaserEffect[];
@@ -235,6 +244,8 @@ function createInitialState(): GameState {
     playerDirX: Math.cos(startAngle),
     playerDirY: Math.sin(startAngle),
     weapon: 1,
+    weaponTimer: WEAPONS[1].duration,
+    lastDieFace: 1,
     rolling: false,
     rollTimer: 0,
     rollDisplayFace: 1,
@@ -245,7 +256,6 @@ function createInitialState(): GameState {
     swordAngle: 0,
     nextEnemyId: 1,
     invulnTimer: 0,
-    scatterMode: false,
     enemies: [],
     projectiles: [],
     lasers: [],
@@ -302,10 +312,12 @@ function pickRandomWanderAngle(x: number, y: number): number {
 
 function getGhostTargetTile(s: GameState, e: Enemy): [number, number] {
   const [pCol, pRow] = toTile(s.playerX, s.playerY);
-  const meta = ROLE_META[e.role];
+  const [eCol, eRow] = toTile(e.x, e.y);
+  const distToPlayer = Math.hypot(pCol - eCol, pRow - eRow);
 
-  if (s.scatterMode) {
-    return meta.corner;
+  // Close range: every role converges directly on the player so nobody camps a corner
+  if (distToPlayer <= 2.2) {
+    return [pCol, pRow];
   }
 
   if (e.role === 'blinky') {
@@ -313,29 +325,40 @@ function getGhostTargetTile(s: GameState, e: Enemy): [number, number] {
   }
 
   if (e.role === 'pinky') {
-    // Ambush 3 tiles ahead of player's heading
+    // Lead 2-3 tiles ahead of the player to cut them off
+    const lead = distToPlayer > 5 ? 3 : 2;
     return [
-      clamp(Math.round(pCol + s.playerDirX * 3), 0, GRID_COLS - 1),
-      clamp(Math.round(pRow + s.playerDirY * 3), 0, GRID_ROWS - 1),
+      clamp(Math.round(pCol + s.playerDirX * lead), 0, GRID_COLS - 1),
+      clamp(Math.round(pRow + s.playerDirY * lead), 0, GRID_ROWS - 1),
     ];
   }
 
   if (e.role === 'inky') {
-    // Classic Pac-Man pincer vector using nearest Blinky + 2 tiles ahead of player
-    const pivotCol = pCol + s.playerDirX * 2;
-    const pivotRow = pRow + s.playerDirY * 2;
-    const anchor = s.enemies.find((other) => other.role === 'blinky');
-    const [aCol, aRow] = anchor ? toTile(anchor.x, anchor.y) : [Math.floor(GRID_COLS / 2), Math.floor(GRID_ROWS / 2)];
+    // Flank using the vector from nearest Blinky through 1.5 tiles ahead of the player,
+    // clamped near the player so Inky never drifts into an empty corner.
+    const pivotCol = pCol + s.playerDirX * 1.5;
+    const pivotRow = pRow + s.playerDirY * 1.5;
+    const anchor = s.enemies.find((other) => other.role === 'blinky' && other.id !== e.id);
+    const [aCol, aRow] = anchor
+      ? toTile(anchor.x, anchor.y)
+      : [Math.floor(GRID_COLS / 2), Math.floor(GRID_ROWS / 2)];
+    const rawOffX = clamp(pivotCol + (pivotCol - aCol) - pCol, -3, 3);
+    const rawOffY = clamp(pivotRow + (pivotRow - aRow) - pRow, -3, 3);
     return [
-      clamp(Math.round(pivotCol + (pivotCol - aCol)), 0, GRID_COLS - 1),
-      clamp(Math.round(pivotRow + (pivotRow - aRow)), 0, GRID_ROWS - 1),
+      clamp(Math.round(pCol + rawOffX), 0, GRID_COLS - 1),
+      clamp(Math.round(pRow + rawOffY), 0, GRID_ROWS - 1),
     ];
   }
 
-  // Clyde: chase when far (>5 tiles), peel back to corner when close
-  const [eCol, eRow] = toTile(e.x, e.y);
-  const tileDist = Math.hypot(pCol - eCol, pRow - eRow);
-  return tileDist > 5 ? [pCol, pRow] : meta.corner;
+  // Clyde: rush directly when far; curve in from a perpendicular side when mid-range
+  if (distToPlayer > 4.5) {
+    return [pCol, pRow];
+  }
+  const side = e.id % 2 === 0 ? 1 : -1;
+  return [
+    clamp(Math.round(pCol - s.playerDirY * 2 * side), 0, GRID_COLS - 1),
+    clamp(Math.round(pRow + s.playerDirX * 2 * side), 0, GRID_ROWS - 1),
+  ];
 }
 
 function chooseNextCardinalDir(
@@ -353,7 +376,7 @@ function chooseNextCardinalDir(
 
   if (valid.length === 0) return [e.dirX, e.dirY];
 
-  // Classic Pac-Man rule: don't immediately reverse unless forced
+  // Avoid immediately reversing unless forced at a wall/corner
   const nonReverse = valid.filter(([dx, dy]) => !(dx === -e.dirX && dy === -e.dirY));
   const candidates = nonReverse.length > 0 ? nonReverse : valid;
 
@@ -424,12 +447,12 @@ const App: React.FC = () => {
     score: 0,
     best: 0,
     wave: 1,
-    weapon: 1 as WeaponId,
+    weapon: 1 as ActiveWeapon,
+    weaponRatio: 1,
     displayFace: 1 as WeaponId,
     rolling: false,
     cooldownRatio: 0,
     controlMode: 'auto' as ControlMode,
-    scatterMode: false,
   });
 
   useEffect(() => {
@@ -507,6 +530,7 @@ const App: React.FC = () => {
         // ignore storage errors
       }
     }
+    const maxDur = WEAPONS[s.weapon].duration;
     setHud({
       phase: s.phase,
       hp: s.hp,
@@ -514,11 +538,11 @@ const App: React.FC = () => {
       best: bestScoreRef.current,
       wave: Math.floor(s.elapsed / 15) + 1,
       weapon: s.weapon,
-      displayFace: s.rolling ? s.rollDisplayFace : s.weapon,
+      weaponRatio: maxDur > 0 ? clamp(s.weaponTimer / maxDur, 0, 1) : 0,
+      displayFace: s.rolling ? s.rollDisplayFace : s.lastDieFace,
       rolling: s.rolling,
       cooldownRatio: Math.max(0, Math.min(1, s.rollCooldown / ROLL_COOLDOWN)),
       controlMode: gyroRef.current.active ? 'gyro' : 'auto',
-      scatterMode: s.scatterMode,
     });
   }, []);
 
@@ -602,7 +626,7 @@ const App: React.FC = () => {
       if (wave >= 2) rolePool.push('inky');
       const role = rolePool[(s.nextEnemyId - 1) % rolePool.length];
       const meta = ROLE_META[role];
-      const speedScale = 1 + Math.min(0.6, (wave - 1) * 0.07);
+      const speedScale = 1 + Math.min(0.65, (wave - 1) * 0.08);
 
       // Pick a perimeter spawn cell away from the player
       let spawnCol = 0;
@@ -635,40 +659,16 @@ const App: React.FC = () => {
       }
 
       const [sx, sy] = tileCenter(spawnCol, spawnRow);
-      const hp = meta.baseHp + (role === 'inky' ? Math.floor(wave / 3) : 0);
-      const initDir = chooseNextCardinalDir(
-        {
-          id: 0,
-          role,
-          x: sx,
-          y: sy,
-          dirX: 0,
-          dirY: 0,
-          lastDecisionCol: -1,
-          lastDecisionRow: -1,
-          r: meta.r,
-          hp,
-          maxHp: hp,
-          speed: meta.speed * speedScale,
-          color: meta.color,
-          stuckTimer: 0,
-          hitFlash: 0,
-          swordHitCooldown: 0,
-        },
-        spawnCol,
-        spawnRow,
-        ...toTile(s.playerX, s.playerY)
-      );
-
-      s.enemies.push({
+      const hp = meta.baseHp + Math.floor((wave - 1) / (role === 'inky' ? 2 : 4));
+      const enemy: Enemy = {
         id: s.nextEnemyId++,
         role,
         x: sx,
         y: sy,
-        dirX: initDir[0],
-        dirY: initDir[1],
-        lastDecisionCol: spawnCol,
-        lastDecisionRow: spawnRow,
+        dirX: 0,
+        dirY: 0,
+        lastDecisionCol: -1,
+        lastDecisionRow: -1,
         r: meta.r,
         hp,
         maxHp: hp,
@@ -677,7 +677,13 @@ const App: React.FC = () => {
         stuckTimer: 0,
         hitFlash: 0,
         swordHitCooldown: 0,
-      });
+      };
+      const initDir = chooseNextCardinalDir(enemy, spawnCol, spawnRow, ...toTile(s.playerX, s.playerY));
+      enemy.dirX = initDir[0];
+      enemy.dirY = initDir[1];
+      enemy.lastDecisionCol = spawnCol;
+      enemy.lastDecisionRow = spawnRow;
+      s.enemies.push(enemy);
     };
 
     const findNearest = (s: GameState): Enemy | null => {
@@ -770,9 +776,6 @@ const App: React.FC = () => {
       }
 
       s.elapsed += dt;
-      // Classic Pac-Man style scatter/chase rhythm (16s chase, 4s scatter)
-      s.scatterMode = s.elapsed % 20 >= 16;
-
       if (s.invulnTimer > 0) s.invulnTimer = Math.max(0, s.invulnTimer - dt);
       if (s.rollCooldown > 0) s.rollCooldown = Math.max(0, s.rollCooldown - dt);
 
@@ -787,37 +790,48 @@ const App: React.FC = () => {
         }
         if (s.rollTimer <= 0) {
           s.rolling = false;
-          s.weapon = randomDieFace();
-          s.rollDisplayFace = s.weapon;
-          s.fireTimer = 0.05;
+          const rolled = randomDieFace();
+          s.weapon = rolled;
+          s.lastDieFace = rolled;
+          s.rollDisplayFace = rolled;
+          s.weaponTimer = WEAPONS[rolled].duration;
+          s.fireTimer = 0.08;
           s.rings.push({
             x: s.playerX,
             y: s.playerY,
             r: PLAYER_R,
-            maxR: 62,
-            timer: 0.32,
-            duration: 0.32,
-            color: WEAPONS[s.weapon].color,
+            maxR: 54,
+            timer: 0.3,
+            duration: 0.3,
+            color: WEAPONS[rolled].color,
           });
+          syncHud(s);
+        }
+      } else if (s.weapon !== 0) {
+        s.weaponTimer -= dt;
+        if (s.weaponTimer <= 0) {
+          s.weaponTimer = 0;
+          s.weapon = 0;
+          s.fireTimer = 0.3;
           syncHud(s);
         }
       }
 
       // Enemy spawning
       const wave = Math.floor(s.elapsed / 15) + 1;
-      const spawnInterval = Math.max(0.55, 1.45 - (wave - 1) * 0.1);
+      const spawnInterval = Math.max(0.5, 1.38 - (wave - 1) * 0.1);
       s.spawnTimer -= dt;
       if (s.spawnTimer <= 0) {
         s.spawnTimer = spawnInterval;
         spawnEnemy(s);
-        if (wave >= 3 && Math.random() < 0.28) spawnEnemy(s);
+        if (wave >= 3 && Math.random() < 0.32) spawnEnemy(s);
       }
 
-      // Active weapon auto-fire
+      // Active weapon auto-fire (rebalanced with finite durations)
       const weapon = s.weapon;
       if (weapon === 3) {
-        s.swordAngle += dt * 5.2;
-        const swordLen = 84;
+        s.swordAngle += dt * 4.8;
+        const swordLen = 62;
         const sx = s.playerX + Math.cos(s.swordAngle) * swordLen;
         const sy = s.playerY + Math.sin(s.swordAngle) * swordLen;
         const sx2 = s.playerX + Math.cos(s.swordAngle + Math.PI) * swordLen;
@@ -827,15 +841,17 @@ const App: React.FC = () => {
             e.swordHitCooldown -= dt;
             continue;
           }
-          const hitA = distToSegment(e.x, e.y, s.playerX, s.playerY, sx, sy) < e.r + 10;
-          const hitB = distToSegment(e.x, e.y, s.playerX, s.playerY, sx2, sy2) < e.r + 10;
+          const hitA = distToSegment(e.x, e.y, s.playerX, s.playerY, sx, sy) < e.r + 8;
+          const hitB = distToSegment(e.x, e.y, s.playerX, s.playerY, sx2, sy2) < e.r + 8;
           if (hitA || hitB) {
-            e.hp -= 2;
+            e.hp -= 1;
             e.hitFlash = 0.12;
-            e.swordHitCooldown = 0.25;
+            e.swordHitCooldown = 0.38;
             const ang = Math.atan2(e.y - s.playerY, e.x - s.playerX);
-            e.x = clamp(e.x + Math.cos(ang) * 20, e.r, ARENA_W - e.r);
-            e.y = clamp(e.y + Math.sin(ang) * 20, e.r, ARENA_H - e.r);
+            e.x = clamp(e.x + Math.cos(ang) * 10, e.r + 2, ARENA_W - e.r - 2);
+            e.y = clamp(e.y + Math.sin(ang) * 10, e.r + 2, ARENA_H - e.r - 2);
+            e.lastDecisionCol = -1;
+            e.lastDecisionRow = -1;
             burstParticles(s, e.x, e.y, '#38bdf8', 4);
           }
         }
@@ -845,79 +861,95 @@ const App: React.FC = () => {
           const target = findNearest(s);
           if (target) {
             const baseAngle = Math.atan2(target.y - s.playerY, target.x - s.playerX);
-            if (weapon === 1) {
-              s.fireTimer = 0.36;
-              s.projectiles.push({
-                x: s.playerX,
-                y: s.playerY,
-                vx: Math.cos(baseAngle) * 390,
-                vy: Math.sin(baseAngle) * 390,
-                r: 5,
-                damage: 2,
-                color: '#34d399',
-                kind: 'bullet',
-                life: 1.8,
-              });
-            } else if (weapon === 2) {
-              s.fireTimer = 0.09;
-              const spread = (Math.random() - 0.5) * 0.24;
-              s.projectiles.push({
-                x: s.playerX,
-                y: s.playerY,
-                vx: Math.cos(baseAngle + spread) * 460,
-                vy: Math.sin(baseAngle + spread) * 460,
-                r: 4,
-                damage: 1,
-                color: '#fbbf24',
-                kind: 'bullet',
-                life: 1.5,
-              });
-            } else if (weapon === 4) {
-              s.fireTimer = 0.48;
+            if (weapon === 0) {
+              // Weak fallback spark when current weapon expires
+              s.fireTimer = 1.05;
               s.projectiles.push({
                 x: s.playerX,
                 y: s.playerY,
                 vx: Math.cos(baseAngle) * 280,
                 vy: Math.sin(baseAngle) * 280,
-                r: 9,
+                r: 3.5,
+                damage: 1,
+                color: '#71717a',
+                kind: 'bullet',
+                life: 0.65,
+              });
+            } else if (weapon === 1) {
+              s.fireTimer = 0.42;
+              s.projectiles.push({
+                x: s.playerX,
+                y: s.playerY,
+                vx: Math.cos(baseAngle) * 380,
+                vy: Math.sin(baseAngle) * 380,
+                r: 5,
+                damage: 1,
+                color: '#34d399',
+                kind: 'bullet',
+                life: 1.4,
+              });
+            } else if (weapon === 2) {
+              s.fireTimer = 0.13;
+              const spread = (Math.random() - 0.5) * 0.34;
+              s.projectiles.push({
+                x: s.playerX,
+                y: s.playerY,
+                vx: Math.cos(baseAngle + spread) * 430,
+                vy: Math.sin(baseAngle + spread) * 430,
+                r: 4,
+                damage: 1,
+                color: '#fbbf24',
+                kind: 'bullet',
+                life: 0.9,
+              });
+            } else if (weapon === 4) {
+              s.fireTimer = 0.58;
+              s.projectiles.push({
+                x: s.playerX,
+                y: s.playerY,
+                vx: Math.cos(baseAngle) * 270,
+                vy: Math.sin(baseAngle) * 270,
+                r: 8,
                 damage: 1,
                 color: '#ec4899',
                 kind: 'gum',
-                life: 2.0,
+                life: 1.6,
               });
             } else if (weapon === 5) {
-              s.fireTimer = 0.65;
-              const rayLen = 620;
+              s.fireTimer = 0.85;
+              const rayLen = 380;
               const x2 = s.playerX + Math.cos(baseAngle) * rayLen;
               const y2 = s.playerY + Math.sin(baseAngle) * rayLen;
               s.lasers.push({ x1: s.playerX, y1: s.playerY, x2, y2, timer: 0.16, color: '#a78bfa' });
               for (const e of s.enemies) {
-                if (distToSegment(e.x, e.y, s.playerX, s.playerY, x2, y2) < e.r + 8) {
-                  e.hp -= 3;
+                if (distToSegment(e.x, e.y, s.playerX, s.playerY, x2, y2) < e.r + 7) {
+                  e.hp -= 2;
                   e.hitFlash = 0.14;
                   burstParticles(s, e.x, e.y, '#a78bfa', 5);
                 }
               }
             } else if (weapon === 6) {
-              s.fireTimer = 0.95;
-              const blastR = 165;
+              s.fireTimer = 1.4;
+              const blastR = 115;
               s.rings.push({
                 x: s.playerX,
                 y: s.playerY,
                 r: PLAYER_R,
                 maxR: blastR,
-                timer: 0.35,
-                duration: 0.35,
+                timer: 0.32,
+                duration: 0.32,
                 color: '#fb7185',
               });
               for (const e of s.enemies) {
                 const d = Math.hypot(e.x - s.playerX, e.y - s.playerY);
                 if (d < blastR) {
-                  e.hp -= 3;
+                  e.hp -= 2;
                   e.hitFlash = 0.15;
                   const ang = Math.atan2(e.y - s.playerY, e.x - s.playerX);
-                  e.x = clamp(e.x + Math.cos(ang) * 44, e.r, ARENA_W - e.r);
-                  e.y = clamp(e.y + Math.sin(ang) * 44, e.r, ARENA_H - e.r);
+                  e.x = clamp(e.x + Math.cos(ang) * 22, e.r + 2, ARENA_W - e.r - 2);
+                  e.y = clamp(e.y + Math.sin(ang) * 22, e.r + 2, ARENA_H - e.r - 2);
+                  e.lastDecisionCol = -1;
+                  e.lastDecisionRow = -1;
                 }
               }
             }
@@ -937,11 +969,11 @@ const App: React.FC = () => {
             e.hp -= p.damage;
             e.hitFlash = 0.1;
             if (p.kind === 'gum') {
-              e.stuckTimer = 3.2;
+              e.stuckTimer = 2.4;
               burstParticles(s, p.x, p.y, '#ec4899', 6);
               for (const other of s.enemies) {
-                if (Math.hypot(other.x - p.x, other.y - p.y) < 58) {
-                  other.stuckTimer = Math.max(other.stuckTimer, 2.2);
+                if (Math.hypot(other.x - p.x, other.y - p.y) < 46) {
+                  other.stuckTimer = Math.max(other.stuckTimer, 1.8);
                 }
               }
             } else {
@@ -965,7 +997,7 @@ const App: React.FC = () => {
 
       killDeadEnemies(s);
 
-      // Update enemies with Pac-Man tile-targeting + optional gyro drift
+      // Update enemies with always-hunting Pac-Man tile-targeting + optional gyro drift
       const g = gyroRef.current;
       for (let i = s.enemies.length - 1; i >= 0; i--) {
         const e = s.enemies[i];
@@ -976,8 +1008,9 @@ const App: React.FC = () => {
         } else {
           const [col, row] = toTile(e.x, e.y);
           const [cx, cy] = tileCenter(col, row);
-          const nearCenter = Math.hypot(e.x - cx, e.y - cy) <= Math.max(6, e.speed * dt + 2);
-          if (nearCenter && (col !== e.lastDecisionCol || row !== e.lastDecisionRow)) {
+          const nearCenter = Math.hypot(e.x - cx, e.y - cy) <= Math.max(8, e.speed * dt + 3);
+          const needsInitial = e.lastDecisionCol === -1 || e.lastDecisionRow === -1;
+          if (needsInitial || (nearCenter && (col !== e.lastDecisionCol || row !== e.lastDecisionRow))) {
             const [tCol, tRow] = getGhostTargetTile(s, e);
             const [ndx, ndy] = chooseNextCardinalDir(e, col, row, tCol, tRow);
             e.dirX = ndx;
@@ -986,25 +1019,48 @@ const App: React.FC = () => {
             e.lastDecisionRow = row;
           }
 
-          // Move along chosen cardinal direction while gently centering on the grid lane
           let vx = e.dirX * e.speed;
           let vy = e.dirY * e.speed;
           if (e.dirX !== 0) {
-            vy += clamp((cy - e.y) * 5, -e.speed * 0.6, e.speed * 0.6);
+            vy += clamp((cy - e.y) * 4.5, -e.speed * 0.55, e.speed * 0.55);
           } else {
-            vx += clamp((cx - e.x) * 5, -e.speed * 0.6, e.speed * 0.6);
+            vx += clamp((cx - e.x) * 4.5, -e.speed * 0.55, e.speed * 0.55);
           }
 
-          // Phone tilt shifts enemy flow too
           if (g.active) {
-            vx += g.x * 42;
-            vy += g.y * 42;
+            vx += g.x * 36;
+            vy += g.y * 36;
           }
 
           e.x = clamp(e.x + vx * dt, e.r + 2, ARENA_W - e.r - 2);
           e.y = clamp(e.y + vy * dt, e.r + 2, ARENA_H - e.r - 2);
         }
+      }
 
+      // Soft separation so enemies spread into a readable pack instead of stacking on one pixel
+      for (let i = 0; i < s.enemies.length; i++) {
+        for (let j = i + 1; j < s.enemies.length; j++) {
+          const a = s.enemies[i];
+          const b = s.enemies[j];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dist = Math.hypot(dx, dy);
+          const minDist = a.r + b.r + 4;
+          if (dist > 0.001 && dist < minDist) {
+            const push = (minDist - dist) * 0.35;
+            const nx = dx / dist;
+            const ny = dy / dist;
+            a.x = clamp(a.x - nx * push, a.r + 2, ARENA_W - a.r - 2);
+            a.y = clamp(a.y - ny * push, a.r + 2, ARENA_H - a.r - 2);
+            b.x = clamp(b.x + nx * push, b.r + 2, ARENA_W - b.r - 2);
+            b.y = clamp(b.y + ny * push, b.r + 2, ARENA_H - b.r - 2);
+          }
+        }
+      }
+
+      // Player collision check
+      for (let i = s.enemies.length - 1; i >= 0; i--) {
+        const e = s.enemies[i];
         if (Math.hypot(e.x - s.playerX, e.y - s.playerY) < e.r + PLAYER_R) {
           if (s.invulnTimer <= 0) {
             s.hp -= 1;
@@ -1090,14 +1146,14 @@ const App: React.FC = () => {
         ctx.save();
         ctx.globalAlpha = alpha;
         ctx.strokeStyle = laser.color;
-        ctx.lineWidth = 8 * alpha;
+        ctx.lineWidth = 7 * alpha;
         ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(laser.x1, laser.y1);
         ctx.lineTo(laser.x2, laser.y2);
         ctx.stroke();
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2.5 * alpha;
+        ctx.lineWidth = 2.2 * alpha;
         ctx.beginPath();
         ctx.moveTo(laser.x1, laser.y1);
         ctx.lineTo(laser.x2, laser.y2);
@@ -1107,7 +1163,7 @@ const App: React.FC = () => {
 
       // Spinning sword
       if (s.phase === 'playing' && s.weapon === 3) {
-        const swordLen = 84;
+        const swordLen = 62;
         ctx.save();
         ctx.translate(s.playerX, s.playerY);
         ctx.rotate(s.swordAngle);
@@ -1162,7 +1218,6 @@ const App: React.FC = () => {
           ctx.stroke();
           ctx.restore();
         } else {
-          // Tiny facing dot so grid direction reads clearly
           ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
           ctx.beginPath();
           ctx.arc(e.x + e.dirX * (e.r * 0.45), e.y + e.dirY * (e.r * 0.45), 2.3, 0, Math.PI * 2);
@@ -1187,7 +1242,6 @@ const App: React.FC = () => {
       ctx.strokeStyle = playerColor;
       ctx.lineWidth = 4;
       ctx.stroke();
-      // Facing indicator
       ctx.fillStyle = playerColor;
       ctx.beginPath();
       ctx.arc(
@@ -1211,7 +1265,6 @@ const App: React.FC = () => {
         ctx.restore();
       }
 
-      // Overlay message for idle / game over
       if (s.phase !== 'playing') {
         ctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
         ctx.fillRect(0, 0, ARENA_W, ARENA_H);
@@ -1227,7 +1280,7 @@ const App: React.FC = () => {
         ctx.font = '400 15px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif';
         ctx.fillText(
           s.phase === 'idle'
-            ? 'One button rolls a die. Player wanders or follows phone tilt.'
+            ? 'One button rolls a die. Keep rolling before your weapon runs dry.'
             : `Score: ${s.score}  |  Best: ${bestScoreRef.current}`,
           START_X,
           START_Y + 20
@@ -1255,7 +1308,7 @@ const App: React.FC = () => {
     return () => cancelAnimationFrame(rafId);
   }, [syncHud]);
 
-  const activeWeapon = WEAPONS[hud.displayFace];
+  const activeWeapon = WEAPONS[hud.weapon];
   const buttonDisabled = hud.phase === 'playing' && (hud.rolling || hud.cooldownRatio > 0);
   const buttonLabel =
     hud.phase === 'idle'
@@ -1272,7 +1325,7 @@ const App: React.FC = () => {
     <div className="game-section">
       <h2>Dice Defense</h2>
       <p className="game-subtitle">
-        One button rolls the die to swap your auto-weapon. Desktop wanders at random; phones tilt with the gyro to steer the player and shift enemies.
+        One button rolls the die to equip a timed auto-weapon. Desktop wanders at random; phones tilt with the gyro.
       </p>
 
       <div className="game-shell">
@@ -1315,18 +1368,32 @@ const App: React.FC = () => {
           <div className="weapon-readout">
             <DieIcon
               face={hud.displayFace}
-              color={activeWeapon.color}
+              color={hud.phase === 'idle' ? '#38bdf8' : activeWeapon.color}
               rolling={hud.rolling}
             />
-            <div>
-              <div className="weapon-name" style={{ color: activeWeapon.color }}>
+            <div className="weapon-meta">
+              <div
+                className="weapon-name"
+                style={{ color: hud.phase === 'idle' ? '#38bdf8' : activeWeapon.color }}
+              >
                 {hud.phase === 'idle' ? 'Roll to equip' : activeWeapon.name}
               </div>
               <div className="weapon-summary">
                 {hud.phase === 'idle'
-                  ? 'Enemies use Pac-Man ghost roles: chase, ambush, flank, and scatter.'
+                  ? 'Weapons have limited duration, so keep rolling to stay armed.'
                   : activeWeapon.summary}
               </div>
+              {hud.phase === 'playing' && activeWeapon.duration > 0 && (
+                <div className="weapon-timer-track" aria-label="Weapon duration remaining">
+                  <div
+                    className="weapon-timer-fill"
+                    style={{
+                      width: `${hud.weaponRatio * 100}%`,
+                      backgroundColor: activeWeapon.color,
+                    }}
+                  />
+                </div>
+              )}
             </div>
           </div>
 

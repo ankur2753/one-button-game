@@ -215,3 +215,24 @@
   color: #e4e4e7;
   background: #181822;
 }
+
+.weapon-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.weapon-timer-track {
+  margin-top: 6px;
+  height: 4px;
+  width: 100%;
+  max-width: 240px;
+  border-radius: 999px;
+  background: #23232f;
+  overflow: hidden;
+}
+
+.weapon-timer-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.08s linear;
+}
