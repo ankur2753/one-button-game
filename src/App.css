@@ -272,3 +272,32 @@
   transform: scale(0.97);
   filter: brightness(1.15);
 }
+
+.pickup-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 0.78rem;
+  color: #a1a1aa;
+}
+
+.pickup-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pickup-legend i {
+  font-style: normal;
+  font-weight: 700;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1.5px solid;
+  background: #09090d;
+  font-size: 0.72rem;
+  line-height: 1;
+}

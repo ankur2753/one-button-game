@@ -6,6 +6,7 @@ type GamePhase = 'idle' | 'playing' | 'gameover';
 type GhostRole = 'blinky' | 'pinky' | 'inky' | 'clyde';
 type ControlMode = 'auto' | 'gyro';
 type Rarity = 'Common' | 'Uncommon' | 'Rare' | 'Very Rare';
+type PickupKind = 'health' | 'shield' | 'overclock';
 
 interface WeaponDef {
   id: WeaponId;
@@ -23,7 +24,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#34d399',
     rarity: 'Common',
     weight: 26,
-    summary: 'Hold or tap Fire for steady auto-aim shots.',
+    summary: 'Steady auto-aim shots. Release Fire near pickups!',
   },
   2: {
     id: 2,
@@ -31,7 +32,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#fbbf24',
     rarity: 'Uncommon',
     weight: 18,
-    summary: 'Hold Fire to spray rapid mid-range bullets.',
+    summary: 'Rapid spray. Easy to shatter pickups if held blindly.',
   },
   3: {
     id: 3,
@@ -39,7 +40,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#38bdf8',
     rarity: 'Uncommon',
     weight: 18,
-    summary: 'Hold Fire to spin the blade and slice close dots.',
+    summary: 'Hold Fire to spin blade; release to let pickups in.',
   },
   4: {
     id: 4,
@@ -47,7 +48,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#ec4899',
     rarity: 'Common',
     weight: 26,
-    summary: 'Tap or hold Fire to stick and freeze dots.',
+    summary: 'Sticky pink globs freeze dots (still breaks pickups).',
   },
   5: {
     id: 5,
@@ -55,7 +56,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#a78bfa',
     rarity: 'Very Rare',
     weight: 4,
-    summary: 'Rare jackpot. Piercing beam through a line of dots.',
+    summary: 'Rare piercing beam. Aim carefully around pickups!',
   },
   6: {
     id: 6,
@@ -63,11 +64,17 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#fb7185',
     rarity: 'Rare',
     weight: 8,
-    summary: 'Shockwave ring that clears breathing room.',
+    summary: 'Shockwave ring. Wait before pulsing near pickups!',
   },
 };
 
 const WEAPON_IDS: WeaponId[] = [1, 2, 3, 4, 5, 6];
+
+const PICKUP_META: Record<PickupKind, { color: string; r: number; speed: number }> = {
+  health: { color: '#4ade80', r: 11, speed: 44 },
+  shield: { color: '#facc15', r: 11, speed: 40 },
+  overclock: { color: '#67e8f9', r: 11, speed: 48 },
+};
 
 const DIE_PIPS: Record<WeaponId, [number, number][]> = {
   1: [[50, 50]],
@@ -100,30 +107,10 @@ const CARDINAL_DIRS: readonly [number, number][] = [
 ];
 
 const ROLE_META: Record<GhostRole, { color: string; r: number; speed: number; baseHp: number }> = {
-  blinky: {
-    color: '#fb7185',
-    r: 11,
-    speed: 62,
-    baseHp: 2,
-  },
-  pinky: {
-    color: '#f9a8d4',
-    r: 11,
-    speed: 66,
-    baseHp: 2,
-  },
-  inky: {
-    color: '#2dd4bf',
-    r: 12,
-    speed: 58,
-    baseHp: 3,
-  },
-  clyde: {
-    color: '#fbbf24',
-    r: 9,
-    speed: 74,
-    baseHp: 1,
-  },
+  blinky: { color: '#fb7185', r: 11, speed: 62, baseHp: 2 },
+  pinky: { color: '#f9a8d4', r: 11, speed: 66, baseHp: 2 },
+  inky: { color: '#2dd4bf', r: 12, speed: 58, baseHp: 3 },
+  clyde: { color: '#fbbf24', r: 9, speed: 74, baseHp: 1 },
 };
 
 interface GyroInput {
@@ -152,6 +139,18 @@ interface Enemy {
   stuckTimer: number;
   hitFlash: number;
   swordHitCooldown: number;
+}
+
+interface Pickup {
+  id: number;
+  kind: PickupKind;
+  x: number;
+  y: number;
+  r: number;
+  color: string;
+  speed: number;
+  pulse: number;
+  life: number;
 }
 
 interface Projectile {
@@ -196,6 +195,15 @@ interface Particle {
   maxLife: number;
 }
 
+interface FloatingText {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
 interface GameState {
   phase: GamePhase;
   hp: number;
@@ -219,14 +227,20 @@ interface GameState {
   fireBufferTimer: number;
   fireCooldown: number;
   spawnTimer: number;
+  pickupTimer: number;
+  shieldTimer: number;
+  overclockTimer: number;
   swordAngle: number;
   nextEnemyId: number;
+  nextPickupId: number;
   invulnTimer: number;
   enemies: Enemy[];
+  pickups: Pickup[];
   projectiles: Projectile[];
   lasers: LaserEffect[];
   rings: RingEffect[];
   particles: Particle[];
+  texts: FloatingText[];
 }
 
 function randomSwapDuration(): number {
@@ -275,14 +289,20 @@ function createInitialState(): GameState {
     fireBufferTimer: 0,
     fireCooldown: 0,
     spawnTimer: 0.6,
+    pickupTimer: 5.0,
+    shieldTimer: 0,
+    overclockTimer: 0,
     swordAngle: 0,
     nextEnemyId: 1,
+    nextPickupId: 1,
     invulnTimer: 0,
     enemies: [],
+    pickups: [],
     projectiles: [],
     lasers: [],
     rings: [],
     particles: [],
+    texts: [],
   };
 }
 
@@ -464,6 +484,8 @@ const App: React.FC = () => {
     displayFace: 1 as WeaponId,
     rolling: false,
     firing: false,
+    shieldActive: false,
+    overclockActive: false,
     controlMode: 'auto' as ControlMode,
   });
 
@@ -553,6 +575,8 @@ const App: React.FC = () => {
       displayFace: s.rolling ? s.rollDisplayFace : s.weapon,
       rolling: s.rolling,
       firing: s.phase === 'playing' && s.fireHeld,
+      shieldActive: s.shieldTimer > 0,
+      overclockActive: s.overclockTimer > 0,
       controlMode: gyroRef.current.active ? 'gyro' : 'auto',
     });
   }, []);
@@ -628,6 +652,10 @@ const App: React.FC = () => {
     let lastTime = performance.now();
     let hudTick = 0;
 
+    const addText = (s: GameState, x: number, y: number, text: string, color: string) => {
+      s.texts.push({ x, y, text, color, life: 0.95, maxLife: 0.95 });
+    };
+
     const burstParticles = (s: GameState, x: number, y: number, color: string, count: number) => {
       for (let i = 0; i < count; i++) {
         const angle = Math.random() * Math.PI * 2;
@@ -646,14 +674,56 @@ const App: React.FC = () => {
       }
     };
 
-    const spawnEnemy = (s: GameState) => {
-      const wave = Math.floor(s.elapsed / 15) + 1;
-      const rolePool: GhostRole[] = ['blinky', 'pinky', 'clyde'];
-      if (wave >= 2) rolePool.push('inky');
-      const role = rolePool[(s.nextEnemyId - 1) % rolePool.length];
-      const meta = ROLE_META[role];
-      const speedScale = 1 + Math.min(0.65, (wave - 1) * 0.08);
+    const destroyPickup = (s: GameState, index: number) => {
+      const pk = s.pickups[index];
+      burstParticles(s, pk.x, pk.y, pk.color, 6);
+      burstParticles(s, pk.x, pk.y, '#ef4444', 5);
+      s.rings.push({
+        x: pk.x,
+        y: pk.y,
+        r: pk.r,
+        maxR: 34,
+        timer: 0.22,
+        duration: 0.22,
+        color: '#ef4444',
+      });
+      addText(s, pk.x, pk.y - 12, 'DESTROYED', '#fca5a5');
+      s.pickups.splice(index, 1);
+    };
 
+    const collectPickup = (s: GameState, index: number) => {
+      const pk = s.pickups[index];
+      burstParticles(s, pk.x, pk.y, pk.color, 10);
+      s.rings.push({
+        x: s.playerX,
+        y: s.playerY,
+        r: PLAYER_R,
+        maxR: 48,
+        timer: 0.3,
+        duration: 0.3,
+        color: pk.color,
+      });
+      if (pk.kind === 'health') {
+        if (s.hp < MAX_HP) {
+          s.hp += 1;
+          addText(s, pk.x, pk.y - 14, '+1 HP', '#4ade80');
+        } else {
+          s.score += 5;
+          addText(s, pk.x, pk.y - 14, '+5 BONUS', '#4ade80');
+        }
+      } else if (pk.kind === 'shield') {
+        s.shieldTimer = 4.5;
+        addText(s, pk.x, pk.y - 14, 'SHIELD', '#facc15');
+      } else {
+        s.overclockTimer = 5.0;
+        s.score += 10;
+        addText(s, pk.x, pk.y - 14, '2X FIRE +10', '#67e8f9');
+      }
+      s.pickups.splice(index, 1);
+      syncHud(s);
+    };
+
+    const pickEdgeSpawn = (s: GameState): [number, number] => {
       let spawnCol = 0;
       let spawnRow = 0;
       let bestScore = -1;
@@ -682,7 +752,52 @@ const App: React.FC = () => {
           spawnRow = r;
         }
       }
+      return [spawnCol, spawnRow];
+    };
 
+    const spawnPickup = (s: GameState) => {
+      if (s.pickups.length >= 2) return;
+      const roll = Math.random();
+      const kind: PickupKind =
+        s.hp < MAX_HP && roll < 0.48
+          ? 'health'
+          : roll < 0.72
+          ? 'shield'
+          : 'overclock';
+      const meta = PICKUP_META[kind];
+      // Spawn near an active enemy if possible so pickups mix right into the swarm
+      let x = 0;
+      let y = 0;
+      if (s.enemies.length > 0 && Math.random() < 0.65) {
+        const host = s.enemies[Math.floor(Math.random() * s.enemies.length)];
+        const ang = Math.random() * Math.PI * 2;
+        x = clamp(host.x + Math.cos(ang) * 28, meta.r + 8, ARENA_W - meta.r - 8);
+        y = clamp(host.y + Math.sin(ang) * 28, meta.r + 8, ARENA_H - meta.r - 8);
+      } else {
+        const [c, r] = pickEdgeSpawn(s);
+        [x, y] = tileCenter(c, r);
+      }
+      s.pickups.push({
+        id: s.nextPickupId++,
+        kind,
+        x,
+        y,
+        r: meta.r,
+        color: meta.color,
+        speed: meta.speed,
+        pulse: Math.random() * Math.PI * 2,
+        life: 14,
+      });
+    };
+
+    const spawnEnemy = (s: GameState) => {
+      const wave = Math.floor(s.elapsed / 15) + 1;
+      const rolePool: GhostRole[] = ['blinky', 'pinky', 'clyde'];
+      if (wave >= 2) rolePool.push('inky');
+      const role = rolePool[(s.nextEnemyId - 1) % rolePool.length];
+      const meta = ROLE_META[role];
+      const speedScale = 1 + Math.min(0.65, (wave - 1) * 0.08);
+      const [spawnCol, spawnRow] = pickEdgeSpawn(s);
       const [sx, sy] = tileCenter(spawnCol, spawnRow);
       const hp = meta.baseHp + Math.floor((wave - 1) / (role === 'inky' ? 2 : 4));
       const enemy: Enemy = {
@@ -798,9 +913,10 @@ const App: React.FC = () => {
       const baseAngle = target
         ? Math.atan2(target.y - s.playerY, target.x - s.playerX)
         : s.playerAngle;
+      const speedMult = s.overclockTimer > 0 ? 0.52 : 1;
 
       if (s.weapon === 1) {
-        s.fireCooldown = 0.3;
+        s.fireCooldown = 0.3 * speedMult;
         s.projectiles.push({
           x: s.playerX,
           y: s.playerY,
@@ -813,7 +929,7 @@ const App: React.FC = () => {
           life: 1.4,
         });
       } else if (s.weapon === 2) {
-        s.fireCooldown = 0.11;
+        s.fireCooldown = 0.11 * speedMult;
         const spread = (Math.random() - 0.5) * 0.3;
         s.projectiles.push({
           x: s.playerX,
@@ -827,7 +943,7 @@ const App: React.FC = () => {
           life: 0.9,
         });
       } else if (s.weapon === 4) {
-        s.fireCooldown = 0.45;
+        s.fireCooldown = 0.45 * speedMult;
         s.projectiles.push({
           x: s.playerX,
           y: s.playerY,
@@ -840,7 +956,7 @@ const App: React.FC = () => {
           life: 1.6,
         });
       } else if (s.weapon === 5) {
-        s.fireCooldown = 0.72;
+        s.fireCooldown = 0.72 * speedMult;
         const rayLen = 400;
         const x2 = s.playerX + Math.cos(baseAngle) * rayLen;
         const y2 = s.playerY + Math.sin(baseAngle) * rayLen;
@@ -852,8 +968,14 @@ const App: React.FC = () => {
             burstParticles(s, e.x, e.y, '#a78bfa', 5);
           }
         }
+        for (let i = s.pickups.length - 1; i >= 0; i--) {
+          const pk = s.pickups[i];
+          if (distToSegment(pk.x, pk.y, s.playerX, s.playerY, x2, y2) < pk.r + 7) {
+            destroyPickup(s, i);
+          }
+        }
       } else if (s.weapon === 6) {
-        s.fireCooldown = 1.1;
+        s.fireCooldown = 1.1 * speedMult;
         const blastR = 120;
         s.rings.push({
           x: s.playerX,
@@ -876,6 +998,12 @@ const App: React.FC = () => {
             e.lastDecisionRow = -1;
           }
         }
+        for (let i = s.pickups.length - 1; i >= 0; i--) {
+          const pk = s.pickups[i];
+          if (Math.hypot(pk.x - s.playerX, pk.y - s.playerY) < blastR) {
+            destroyPickup(s, i);
+          }
+        }
       }
     };
 
@@ -887,12 +1015,14 @@ const App: React.FC = () => {
 
       s.elapsed += dt;
       if (s.invulnTimer > 0) s.invulnTimer = Math.max(0, s.invulnTimer - dt);
+      if (s.shieldTimer > 0) s.shieldTimer = Math.max(0, s.shieldTimer - dt);
+      if (s.overclockTimer > 0) s.overclockTimer = Math.max(0, s.overclockTimer - dt);
       if (s.fireCooldown > 0) s.fireCooldown = Math.max(0, s.fireCooldown - dt);
       if (s.fireBufferTimer > 0) s.fireBufferTimer = Math.max(0, s.fireBufferTimer - dt);
 
       updatePlayer(s, dt);
 
-      // Automatic random weapon swap loop (weighted so Laser is very rare)
+      // Automatic random weapon swap
       if (s.rolling) {
         s.rollTimer -= dt;
         s.rollFaceTick += dt;
@@ -930,7 +1060,7 @@ const App: React.FC = () => {
         }
       }
 
-      // Enemy spawning
+      // Enemy & pickup spawning
       const wave = Math.floor(s.elapsed / 15) + 1;
       const spawnInterval = Math.max(0.5, 1.38 - (wave - 1) * 0.1);
       s.spawnTimer -= dt;
@@ -940,11 +1070,17 @@ const App: React.FC = () => {
         if (wave >= 3 && Math.random() < 0.32) spawnEnemy(s);
       }
 
-      // Manual firing (Space or Fire button / touch spot on phone)
+      s.pickupTimer -= dt;
+      if (s.pickupTimer <= 0) {
+        s.pickupTimer = 7.0 + Math.random() * 4.5;
+        spawnPickup(s);
+      }
+
+      // Manual firing
       const wantsFire = s.fireHeld || s.fireBufferTimer > 0;
       if (s.weapon === 3) {
         if (wantsFire) {
-          s.swordAngle += dt * 7.8;
+          s.swordAngle += dt * (s.overclockTimer > 0 ? 11.2 : 7.8);
           const swordLen = 68;
           const sx = s.playerX + Math.cos(s.swordAngle) * swordLen;
           const sy = s.playerY + Math.sin(s.swordAngle) * swordLen;
@@ -969,8 +1105,15 @@ const App: React.FC = () => {
               burstParticles(s, e.x, e.y, '#38bdf8', 4);
             }
           }
+          for (let i = s.pickups.length - 1; i >= 0; i--) {
+            const pk = s.pickups[i];
+            const hitA = distToSegment(pk.x, pk.y, s.playerX, s.playerY, sx, sy) < pk.r + 8;
+            const hitB = distToSegment(pk.x, pk.y, s.playerX, s.playerY, sx2, sy2) < pk.r + 8;
+            if (hitA || hitB) {
+              destroyPickup(s, i);
+            }
+          }
         } else {
-          // Idle cooldown decay so tapping sword slices reliably
           for (const e of s.enemies) {
             if (e.swordHitCooldown > 0) e.swordHitCooldown = Math.max(0, e.swordHitCooldown - dt);
           }
@@ -980,32 +1123,45 @@ const App: React.FC = () => {
         s.fireBufferTimer = 0;
       }
 
-      // Update projectiles
+      // Update projectiles (can destroy friendly pickups!)
       for (let i = s.projectiles.length - 1; i >= 0; i--) {
         const p = s.projectiles[i];
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         p.life -= dt;
         let hit = false;
-        for (const e of s.enemies) {
-          if (Math.hypot(e.x - p.x, e.y - p.y) < e.r + p.r) {
-            e.hp -= p.damage;
-            e.hitFlash = 0.1;
-            if (p.kind === 'gum') {
-              e.stuckTimer = 2.4;
-              burstParticles(s, p.x, p.y, '#ec4899', 6);
-              for (const other of s.enemies) {
-                if (Math.hypot(other.x - p.x, other.y - p.y) < 48) {
-                  other.stuckTimer = Math.max(other.stuckTimer, 1.8);
-                }
-              }
-            } else {
-              burstParticles(s, p.x, p.y, p.color, 3);
-            }
+
+        for (let j = s.pickups.length - 1; j >= 0; j--) {
+          const pk = s.pickups[j];
+          if (Math.hypot(pk.x - p.x, pk.y - p.y) < pk.r + p.r) {
+            destroyPickup(s, j);
             hit = true;
             break;
           }
         }
+
+        if (!hit) {
+          for (const e of s.enemies) {
+            if (Math.hypot(e.x - p.x, e.y - p.y) < e.r + p.r) {
+              e.hp -= p.damage;
+              e.hitFlash = 0.1;
+              if (p.kind === 'gum') {
+                e.stuckTimer = 2.4;
+                burstParticles(s, p.x, p.y, '#ec4899', 6);
+                for (const other of s.enemies) {
+                  if (Math.hypot(other.x - p.x, other.y - p.y) < 48) {
+                    other.stuckTimer = Math.max(other.stuckTimer, 1.8);
+                  }
+                }
+              } else {
+                burstParticles(s, p.x, p.y, p.color, 3);
+              }
+              hit = true;
+              break;
+            }
+          }
+        }
+
         if (
           hit ||
           p.life <= 0 ||
@@ -1019,6 +1175,22 @@ const App: React.FC = () => {
       }
 
       killDeadEnemies(s);
+
+      // Update pickups (drift toward player to reward trigger discipline)
+      for (let i = s.pickups.length - 1; i >= 0; i--) {
+        const pk = s.pickups[i];
+        pk.pulse += dt * 4.5;
+        pk.life -= dt;
+        const ang = Math.atan2(s.playerY - pk.y, s.playerX - pk.x);
+        pk.x = clamp(pk.x + Math.cos(ang) * pk.speed * dt, pk.r + 6, ARENA_W - pk.r - 6);
+        pk.y = clamp(pk.y + Math.sin(ang) * pk.speed * dt, pk.r + 6, ARENA_H - pk.r - 6);
+
+        if (Math.hypot(pk.x - s.playerX, pk.y - s.playerY) < pk.r + PLAYER_R + 2) {
+          collectPickup(s, i);
+        } else if (pk.life <= 0) {
+          s.pickups.splice(i, 1);
+        }
+      }
 
       // Update enemies
       const g = gyroRef.current;
@@ -1084,7 +1256,17 @@ const App: React.FC = () => {
       // Player collision check
       for (let i = s.enemies.length - 1; i >= 0; i--) {
         const e = s.enemies[i];
-        if (Math.hypot(e.x - s.playerX, e.y - s.playerY) < e.r + PLAYER_R) {
+        const hitDist = s.shieldTimer > 0 ? e.r + PLAYER_R + 10 : e.r + PLAYER_R;
+        if (Math.hypot(e.x - s.playerX, e.y - s.playerY) < hitDist) {
+          if (s.shieldTimer > 0) {
+            const ang = Math.atan2(e.y - s.playerY, e.x - s.playerX);
+            e.x = clamp(e.x + Math.cos(ang) * 34, e.r + 2, ARENA_W - e.r - 2);
+            e.y = clamp(e.y + Math.sin(ang) * 34, e.r + 2, ARENA_H - e.r - 2);
+            e.lastDecisionCol = -1;
+            e.lastDecisionRow = -1;
+            burstParticles(s, e.x, e.y, '#facc15', 5);
+            continue;
+          }
           if (s.invulnTimer <= 0) {
             s.hp -= 1;
             s.invulnTimer = 0.7;
@@ -1129,6 +1311,65 @@ const App: React.FC = () => {
         pt.life -= dt;
         if (pt.life <= 0) s.particles.splice(i, 1);
       }
+      for (let i = s.texts.length - 1; i >= 0; i--) {
+        const t = s.texts[i];
+        t.y -= 28 * dt;
+        t.life -= dt;
+        if (t.life <= 0) s.texts.splice(i, 1);
+      }
+    };
+
+    const drawPickup = (pk: Pickup) => {
+      const pulseScale = 1 + Math.sin(pk.pulse) * 0.14;
+      const r = pk.r;
+      ctx.save();
+      ctx.translate(pk.x, pk.y);
+
+      // Soft pulsing halo
+      ctx.fillStyle = pk.color;
+      ctx.globalAlpha = 0.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, (r + 6) * pulseScale, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Dark backing + colored ring so pickups look unmistakably friendly vs solid enemies
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#09090d';
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = pk.color;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      // Distinct icon glyph
+      ctx.fillStyle = pk.color;
+      if (pk.kind === 'health') {
+        ctx.fillRect(-2, -6, 4, 12);
+        ctx.fillRect(-6, -2, 12, 4);
+      } else if (pk.kind === 'shield') {
+        ctx.beginPath();
+        ctx.moveTo(0, -6);
+        ctx.lineTo(5.5, 0);
+        ctx.lineTo(0, 6);
+        ctx.lineTo(-5.5, 0);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+          const rad = i % 2 === 0 ? 6.5 : 2.6;
+          const a = (i * Math.PI) / 4 - Math.PI / 2;
+          const px = Math.cos(a) * rad;
+          const py = Math.sin(a) * rad;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      ctx.restore();
     };
 
     const draw = (s: GameState) => {
@@ -1182,7 +1423,6 @@ const App: React.FC = () => {
         ctx.restore();
       }
 
-      // Sword shows faintly when sheathed, bright & full-length while firing
       if (s.phase === 'playing' && s.weapon === 3) {
         const active = s.fireHeld || s.fireBufferTimer > 0;
         const swordLen = active ? 68 : 26;
@@ -1248,10 +1488,23 @@ const App: React.FC = () => {
         }
       }
 
+      // Friendly fragile pickups rendered above enemies so you spot them clearly
+      for (const pk of s.pickups) {
+        drawPickup(pk);
+      }
+
+      // Player dot
       const playerColor = s.phase === 'playing' ? WEAPONS[s.weapon].color : '#38bdf8';
       ctx.save();
       if (s.invulnTimer > 0 && Math.floor(s.invulnTimer * 18) % 2 === 0) {
         ctx.globalAlpha = 0.45;
+      }
+      if (s.shieldTimer > 0) {
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(s.playerX, s.playerY, PLAYER_R + 10, 0, Math.PI * 2);
+        ctx.stroke();
       }
       ctx.fillStyle = 'rgba(255,255,255,0.12)';
       ctx.beginPath();
@@ -1286,6 +1539,16 @@ const App: React.FC = () => {
         ctx.restore();
       }
 
+      for (const t of s.texts) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, t.life / t.maxLife);
+        ctx.fillStyle = t.color;
+        ctx.font = '700 12px source-code-pro, Menlo, Monaco, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(t.text, t.x, t.y);
+        ctx.restore();
+      }
+
       if (s.phase !== 'playing') {
         ctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
         ctx.fillRect(0, 0, ARENA_W, ARENA_H);
@@ -1301,7 +1564,7 @@ const App: React.FC = () => {
         ctx.font = '400 15px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif';
         ctx.fillText(
           s.phase === 'idle'
-            ? 'Weapons swap automatically. Press Space or touch Fire.'
+            ? 'Release Fire when health or powerups cross your line.'
             : `Score: ${s.score}  |  Best: ${bestScoreRef.current}`,
           START_X,
           START_Y + 20
@@ -1343,7 +1606,7 @@ const App: React.FC = () => {
     <div className="game-section">
       <h2>Dice Defense</h2>
       <p className="game-subtitle">
-        Weapons swap randomly on a timer. Press Space (or hold the button / touch the grid on phone) to fire.
+        Weapons swap randomly on a timer. Press Space (or hold Fire / touch the grid) to shoot, and release so you do not destroy health and powerups.
       </p>
 
       <div className="game-shell">
@@ -1364,6 +1627,20 @@ const App: React.FC = () => {
             <span className="hud-label">Move</span>
             <span className="hud-pill">{hud.controlMode === 'gyro' ? 'Tilt' : 'Auto'}</span>
           </div>
+          {(hud.shieldActive || hud.overclockActive) && (
+            <div className="hud-stat">
+              {hud.shieldActive && (
+                <span className="hud-pill" style={{ borderColor: '#facc15', color: '#facc15' }}>
+                  Shield
+                </span>
+              )}
+              {hud.overclockActive && (
+                <span className="hud-pill" style={{ borderColor: '#67e8f9', color: '#67e8f9' }}>
+                  2X Fire
+                </span>
+              )}
+            </div>
+          )}
           <div className="hud-stat hud-hp">
             <span className="hud-label">HP</span>
             <span className="hp-dots" aria-label={`${hud.hp} of ${MAX_HP} HP`}>
@@ -1387,6 +1664,18 @@ const App: React.FC = () => {
             onPointerLeave={releaseFire}
             onPointerCancel={releaseFire}
           />
+        </div>
+
+        <div className="pickup-legend">
+          <span>
+            <i style={{ borderColor: '#4ade80', color: '#4ade80' }}>+</i> Health (don't shoot)
+          </span>
+          <span>
+            <i style={{ borderColor: '#facc15', color: '#facc15' }}>◆</i> Shield
+          </span>
+          <span>
+            <i style={{ borderColor: '#67e8f9', color: '#67e8f9' }}>✦</i> 2x Fire +10
+          </span>
         </div>
 
         <div className="game-controls">
@@ -1418,7 +1707,7 @@ const App: React.FC = () => {
               </div>
               <div className="weapon-summary">
                 {hud.phase === 'idle'
-                  ? 'Laser Beam is very rare. Adapt as each random roll lands.'
+                  ? 'Health and powerups drift in among enemies. Hold fire carelessly and you break them.'
                   : activeWeapon.summary}
               </div>
               {hud.phase === 'playing' && (
