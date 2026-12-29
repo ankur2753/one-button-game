@@ -1,13 +1,24 @@
 # One Button Game (Dice Defense)
 
-A minimal 2D grid survival game controlled with a single button. Click the button or press `Space` to roll a 6-sided die and equip a timed auto-firing weapon while colorful enemy dots hunt you down.
+A minimal 2D grid survival game controlled with a single input. Weapons swap automatically every 5.5 to 8.5 seconds via a weighted die roll, and you press or hold `Space` (or the Fire button / anywhere on the grid on a phone) to fire your current weapon.
 
 Live build: https://ankur2753.github.io/one-button-game/
 
-## Movement
+## Controls
 
-- **Desktop.** The player dot wanders randomly around the grid and turns away from arena walls.
-- **Phones.** Uses `DeviceOrientationEvent` gyro tilt (permission is requested automatically on the first button tap for iOS) to steer the player dot and shift enemy drift. Calibrates to your holding angle on start.
+- **Fire.** Press or hold `Space`, click/hold the Fire button, or touch and hold anywhere on the arena grid.
+- **Move.** Random wander on desktop. On phones, `DeviceOrientationEvent` gyro tilt steers the player and shifts enemy drift (permission is requested automatically on first tap for iOS).
+
+## Weapon rarity pool
+
+Each automatic roll picks a different weapon using weighted odds (Laser Beam is intentionally rare):
+
+- **Pea Shooter** (Common, 26%). Steady auto-aim shots.
+- **Bubblegum** (Common, 26%). Sticky pink globs that slow and freeze dots.
+- **Machine Gun** (Uncommon, 18%). Rapid mid-range spray with spread.
+- **Spinning Sword** (Uncommon, 18%). Spins and slices close dots while you hold Fire.
+- **Nova Burst** (Rare, 8%). Shockwave ring that clears breathing room.
+- **Laser Beam** (Very Rare, 4%). Piercing beam through a line of dots.
 
 ## Enemy AI
 
@@ -15,19 +26,8 @@ All enemy dots actively hunt the player from tile to tile on the 16x10 grid with
 
 - **Coral (Blinky).** Targets the player's current tile.
 - **Pink (Pinky).** Leads 2 to 3 tiles ahead of the player and closes in directly when nearby.
-- **Teal (Inky, wave 2+).** Flanks using a vector from the nearest chaser through the player, clamped near the player so it never drifts off into an empty corner.
+- **Teal (Inky, wave 2+).** Flanks near the player using a vector from the nearest chaser.
 - **Amber (Clyde).** Rushes in when far and curves around from a perpendicular side at mid-range before converging.
-
-## Weapons (timed)
-
-Every rolled weapon lasts a few seconds before dropping to a weak fallback spark, so keep rolling the die (1.5s roll cooldown) to stay armed:
-
-1. **Pea Shooter (8s).** Steady auto-aim shots at the closest dot.
-2. **Machine Gun (7s).** Rapid mid-range spray with spread.
-3. **Spinning Sword (6.5s).** Close-range spinning blade that slices dots.
-4. **Bubblegum (7.5s).** Sticky pink globs slow and freeze dots.
-5. **Laser Beam (6s).** Mid-range piercing beam through a line of dots.
-6. **Nova Burst (4.5s).** Short-lived shockwave that clears breathing room without acting as an infinite shield.
 
 ## Local development
 
