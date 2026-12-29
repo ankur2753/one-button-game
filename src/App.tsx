@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import './App.css';
 
 type WeaponId = 1 | 2 | 3 | 4 | 5 | 6;
-type GamePhase = 'idle' | 'playing' | 'gameover';
+type GamePhase = 'idle' | 'playing' | 'dying' | 'gameover';
 type GhostRole = 'blinky' | 'pinky' | 'inky' | 'clyde';
 type ControlMode = 'auto' | 'gyro';
 type Rarity = 'Common' | 'Uncommon' | 'Rare' | 'Very Rare';
@@ -106,6 +106,7 @@ const SWAP_MIN = 10.0;
 const SWAP_MAX = 13.0;
 const IDLE_SWAP_DRAIN_RATE = 0.18;
 const ROLL_ANIM_TIME = 0.48;
+const DYING_DURATION = 1.05;
 const BEST_SCORE_KEY = 'portfolio_dice_game_best';
 const CARDINAL_DIRS: readonly [number, number][] = [
   [1, 0],
@@ -243,6 +244,8 @@ interface GameState {
   nextEnemyId: number;
   nextPickupId: number;
   invulnTimer: number;
+  dyingTimer: number;
+  gameoverRevealTimer: number;
   enemies: Enemy[];
   pickups: Pickup[];
   projectiles: Projectile[];
@@ -306,6 +309,8 @@ function createInitialState(): GameState {
     nextEnemyId: 1,
     nextPickupId: 1,
     invulnTimer: 0,
+    dyingTimer: 0,
+    gameoverRevealTimer: 0,
     enemies: [],
     pickups: [],
     projectiles: [],
@@ -594,6 +599,10 @@ const App: React.FC = () => {
   const pressFire = useCallback(() => {
     void attachGyro();
     const s = stateRef.current;
+
+    if (s.phase === 'dying') {
+      return;
+    }
 
     if (s.phase === 'idle' || s.phase === 'gameover') {
       const fresh = createInitialState();
@@ -1022,6 +1031,93 @@ const App: React.FC = () => {
     };
 
     const update = (s: GameState, dt: number) => {
+      // Keep rings, particles, and floating text animating during dying and gameover
+      const updateVisualEffects = () => {
+        for (let i = s.lasers.length - 1; i >= 0; i--) {
+          s.lasers[i].timer -= dt;
+          if (s.lasers[i].timer <= 0) s.lasers.splice(i, 1);
+        }
+        for (let i = s.rings.length - 1; i >= 0; i--) {
+          const ring = s.rings[i];
+          ring.timer -= dt;
+          const progress = 1 - ring.timer / ring.duration;
+          ring.r = PLAYER_R + (ring.maxR - PLAYER_R) * Math.max(0, progress);
+          if (ring.timer <= 0) s.rings.splice(i, 1);
+        }
+        for (let i = s.particles.length - 1; i >= 0; i--) {
+          const pt = s.particles[i];
+          pt.x += pt.vx * dt;
+          pt.y += pt.vy * dt;
+          pt.life -= dt;
+          if (pt.life <= 0) s.particles.splice(i, 1);
+        }
+        for (let i = s.texts.length - 1; i >= 0; i--) {
+          const t = s.texts[i];
+          t.y -= 28 * dt;
+          t.life -= dt;
+          if (t.life <= 0) s.texts.splice(i, 1);
+        }
+      };
+
+      if (s.phase === 'dying') {
+        s.dyingTimer -= dt;
+        // Pull every enemy tightly onto the player within ~1s
+        for (const e of s.enemies) {
+          e.stuckTimer = 0;
+          e.hitFlash = 0;
+          const dx = s.playerX - e.x;
+          const dy = s.playerY - e.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > 4) {
+            const swarmSpeed = Math.max(190, dist * 4.2);
+            const step = Math.min(dist, swarmSpeed * dt);
+            e.x += (dx / dist) * step;
+            e.y += (dy / dist) * step;
+            e.dirX = dx / dist;
+            e.dirY = dy / dist;
+          }
+        }
+        updateVisualEffects();
+        if (s.dyingTimer <= 0) {
+          // Blast the player and kill every enemy visually (score stays unchanged)
+          for (const e of s.enemies) {
+            burstParticles(s, e.x, e.y, e.color, 9);
+          }
+          s.enemies = [];
+          burstParticles(s, s.playerX, s.playerY, '#ffffff', 22);
+          burstParticles(s, s.playerX, s.playerY, '#ff0f7b', 18);
+          burstParticles(s, s.playerX, s.playerY, '#f89b29', 14);
+          s.rings.push({
+            x: s.playerX,
+            y: s.playerY,
+            r: PLAYER_R,
+            maxR: 380,
+            timer: 0.55,
+            duration: 0.55,
+            color: '#ffffff',
+          });
+          s.rings.push({
+            x: s.playerX,
+            y: s.playerY,
+            r: PLAYER_R,
+            maxR: 260,
+            timer: 0.45,
+            duration: 0.45,
+            color: '#ff0f7b',
+          });
+          s.phase = 'gameover';
+          s.gameoverRevealTimer = 0;
+          syncHud(s);
+        }
+        return;
+      }
+
+      if (s.phase === 'gameover') {
+        s.gameoverRevealTimer = Math.min(1, s.gameoverRevealTimer + dt * 2.2);
+        updateVisualEffects();
+        return;
+      }
+
       if (s.phase !== 'playing') {
         s.swordAngle += dt * 1.4;
         return;
@@ -1313,42 +1409,24 @@ const App: React.FC = () => {
               color: '#ff0f7b',
             });
           }
-          s.enemies.splice(i, 1);
           if (s.hp <= 0) {
             s.hp = 0;
             s.fireHeld = false;
-            s.phase = 'gameover';
+            s.fireBufferTimer = 0;
+            s.projectiles = [];
+            s.lasers = [];
+            s.pickups = [];
+            s.rolling = false;
+            s.phase = 'dying';
+            s.dyingTimer = DYING_DURATION;
             syncHud(s);
             break;
           }
+          s.enemies.splice(i, 1);
         }
       }
 
-      // Effects
-      for (let i = s.lasers.length - 1; i >= 0; i--) {
-        s.lasers[i].timer -= dt;
-        if (s.lasers[i].timer <= 0) s.lasers.splice(i, 1);
-      }
-      for (let i = s.rings.length - 1; i >= 0; i--) {
-        const ring = s.rings[i];
-        ring.timer -= dt;
-        const progress = 1 - ring.timer / ring.duration;
-        ring.r = PLAYER_R + (ring.maxR - PLAYER_R) * Math.max(0, progress);
-        if (ring.timer <= 0) s.rings.splice(i, 1);
-      }
-      for (let i = s.particles.length - 1; i >= 0; i--) {
-        const pt = s.particles[i];
-        pt.x += pt.vx * dt;
-        pt.y += pt.vy * dt;
-        pt.life -= dt;
-        if (pt.life <= 0) s.particles.splice(i, 1);
-      }
-      for (let i = s.texts.length - 1; i >= 0; i--) {
-        const t = s.texts[i];
-        t.y -= 28 * dt;
-        t.life -= dt;
-        if (t.life <= 0) s.texts.splice(i, 1);
-      }
+      updateVisualEffects();
     };
 
     const drawPickup = (pk: Pickup) => {
@@ -1525,41 +1603,59 @@ const App: React.FC = () => {
         drawPickup(pk);
       }
 
-      // Player dot
-      const playerColor = s.phase === 'playing' ? WEAPONS[s.weapon].color : '#38bdf8';
-      ctx.save();
-      if (s.invulnTimer > 0 && Math.floor(s.invulnTimer * 18) % 2 === 0) {
-        ctx.globalAlpha = 0.45;
-      }
-      if (s.shieldTimer > 0) {
-        ctx.strokeStyle = '#facc15';
-        ctx.lineWidth = 3;
+      // Player dot (fades slowly during dying swarm, hidden after the blast)
+      if (s.phase !== 'gameover') {
+        const dyingProgress =
+          s.phase === 'dying' ? clamp(1 - s.dyingTimer / DYING_DURATION, 0, 1) : 0;
+        const jitterX = s.phase === 'dying' ? (Math.random() - 0.5) * 4 * dyingProgress : 0;
+        const jitterY = s.phase === 'dying' ? (Math.random() - 0.5) * 4 * dyingProgress : 0;
+        const px = s.playerX + jitterX;
+        const py = s.playerY + jitterY;
+        const playerColor =
+          s.phase === 'dying'
+            ? `rgba(113, 113, 122, ${Math.max(0.15, 1 - dyingProgress * 0.85)})`
+            : s.phase === 'playing'
+            ? WEAPONS[s.weapon].color
+            : '#38bdf8';
+        ctx.save();
+        if (s.phase === 'dying') {
+          ctx.globalAlpha = Math.max(0.12, 1 - dyingProgress * 0.88);
+        } else if (s.invulnTimer > 0 && Math.floor(s.invulnTimer * 18) % 2 === 0) {
+          ctx.globalAlpha = 0.45;
+        }
+        if (s.shieldTimer > 0 && s.phase === 'playing') {
+          ctx.strokeStyle = '#facc15';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(px, py, PLAYER_R + 10, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = 'rgba(255,255,255,0.12)';
         ctx.beginPath();
-        ctx.arc(s.playerX, s.playerY, PLAYER_R + 10, 0, Math.PI * 2);
+        ctx.arc(px, py, PLAYER_R + 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle =
+          s.phase === 'dying'
+            ? `rgb(${Math.round(255 - dyingProgress * 200)}, ${Math.round(255 - dyingProgress * 200)}, ${Math.round(255 - dyingProgress * 195)})`
+            : '#ffffff';
+        ctx.beginPath();
+        ctx.arc(px, py, PLAYER_R, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = playerColor;
+        ctx.lineWidth = 4;
         ctx.stroke();
+        ctx.fillStyle = playerColor;
+        ctx.beginPath();
+        ctx.arc(
+          px + s.playerDirX * (PLAYER_R * 0.52),
+          py + s.playerDirY * (PLAYER_R * 0.52),
+          3.2,
+          0,
+          Math.PI * 2
+        );
+        ctx.fill();
+        ctx.restore();
       }
-      ctx.fillStyle = 'rgba(255,255,255,0.12)';
-      ctx.beginPath();
-      ctx.arc(s.playerX, s.playerY, PLAYER_R + 7, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(s.playerX, s.playerY, PLAYER_R, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = playerColor;
-      ctx.lineWidth = 4;
-      ctx.stroke();
-      ctx.fillStyle = playerColor;
-      ctx.beginPath();
-      ctx.arc(
-        s.playerX + s.playerDirX * (PLAYER_R * 0.52),
-        s.playerY + s.playerDirY * (PLAYER_R * 0.52),
-        3.2,
-        0,
-        Math.PI * 2
-      );
-      ctx.fill();
-      ctx.restore();
 
       for (const pt of s.particles) {
         ctx.save();
@@ -1581,7 +1677,10 @@ const App: React.FC = () => {
         ctx.restore();
       }
 
-      if (s.phase !== 'playing') {
+      if (s.phase === 'idle' || s.phase === 'gameover') {
+        const revealAlpha = s.phase === 'gameover' ? clamp(s.gameoverRevealTimer, 0, 1) : 1;
+        ctx.save();
+        ctx.globalAlpha = revealAlpha;
         ctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
         ctx.fillRect(0, 0, ARENA_W, ARENA_H);
         ctx.fillStyle = '#f5f5f5';
@@ -1601,6 +1700,7 @@ const App: React.FC = () => {
           START_X,
           START_Y + 20
         );
+        ctx.restore();
       }
     };
 
@@ -1628,6 +1728,8 @@ const App: React.FC = () => {
   const buttonLabel =
     hud.phase === 'idle'
       ? 'Start Game'
+      : hud.phase === 'dying'
+      ? '...'
       : hud.phase === 'gameover'
       ? 'Play Again'
       : hud.firing
@@ -1760,6 +1862,7 @@ const App: React.FC = () => {
           <button
             type="button"
             className={`roll-button ${hud.firing ? 'firing' : ''}`}
+            disabled={hud.phase === 'dying'}
             onPointerDown={(e) => {
               e.preventDefault();
               pressFire();
