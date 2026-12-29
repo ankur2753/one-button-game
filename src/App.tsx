@@ -25,7 +25,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#34d399',
     rarity: 'Common',
     weight: 26,
-    fireDrain: 0.55,
+    fireDrain: 1.05,
     summary: 'Steady auto-aim shots. Release Fire near pickups!',
   },
   2: {
@@ -34,7 +34,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#fbbf24',
     rarity: 'Uncommon',
     weight: 18,
-    fireDrain: 0.22,
+    fireDrain: 0.42,
     summary: 'Rapid spray. Easy to shatter pickups if held blindly.',
   },
   3: {
@@ -43,7 +43,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#38bdf8',
     rarity: 'Uncommon',
     weight: 18,
-    fireDrain: 1.2,
+    fireDrain: 3.2,
     summary: 'Hold Fire to spin blade; release to let pickups in.',
   },
   4: {
@@ -52,7 +52,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#ec4899',
     rarity: 'Common',
     weight: 26,
-    fireDrain: 0.75,
+    fireDrain: 1.35,
     summary: 'Sticky pink globs freeze dots (still breaks pickups).',
   },
   5: {
@@ -61,7 +61,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#a78bfa',
     rarity: 'Very Rare',
     weight: 4,
-    fireDrain: 1.45,
+    fireDrain: 2.6,
     summary: 'Rare piercing beam. Aim carefully around pickups!',
   },
   6: {
@@ -70,7 +70,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#fb7185',
     rarity: 'Rare',
     weight: 8,
-    fireDrain: 1.9,
+    fireDrain: 3.4,
     summary: 'Shockwave ring. Wait before pulsing near pickups!',
   },
 };
@@ -104,7 +104,7 @@ const PLAYER_SPEED = 94;
 const MAX_HP = 5;
 const SWAP_MIN = 10.0;
 const SWAP_MAX = 13.0;
-const IDLE_SWAP_DRAIN_RATE = 0.65;
+const IDLE_SWAP_DRAIN_RATE = 0.18;
 const ROLL_ANIM_TIME = 0.48;
 const BEST_SCORE_KEY = 'portfolio_dice_game_best';
 const CARDINAL_DIRS: readonly [number, number][] = [
@@ -1743,12 +1743,13 @@ const App: React.FC = () => {
                   : activeWeapon.summary}
               </div>
               {hud.phase === 'playing' && (
-                <div className="weapon-timer-track" aria-label="Time until next random weapon swap">
+                <div className={`weapon-timer-track ${hud.firing ? "burning" : "idle"}`} aria-label="Weapon meter until next random swap">
                   <div
                     className="weapon-timer-fill"
                     style={{
                       width: `${hud.swapRatio * 100}%`,
                       backgroundColor: activeWeapon.color,
+                      boxShadow: hud.firing ? `0 0 10px ${activeWeapon.color}` : "none",
                     }}
                   />
                 </div>
