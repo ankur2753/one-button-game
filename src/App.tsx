@@ -14,6 +14,7 @@ interface WeaponDef {
   color: string;
   rarity: Rarity;
   weight: number;
+  fireDrain: number;
   summary: string;
 }
 
@@ -24,6 +25,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#34d399',
     rarity: 'Common',
     weight: 26,
+    fireDrain: 0.55,
     summary: 'Steady auto-aim shots. Release Fire near pickups!',
   },
   2: {
@@ -32,6 +34,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#fbbf24',
     rarity: 'Uncommon',
     weight: 18,
+    fireDrain: 0.22,
     summary: 'Rapid spray. Easy to shatter pickups if held blindly.',
   },
   3: {
@@ -40,6 +43,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#38bdf8',
     rarity: 'Uncommon',
     weight: 18,
+    fireDrain: 1.2,
     summary: 'Hold Fire to spin blade; release to let pickups in.',
   },
   4: {
@@ -48,6 +52,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#ec4899',
     rarity: 'Common',
     weight: 26,
+    fireDrain: 0.75,
     summary: 'Sticky pink globs freeze dots (still breaks pickups).',
   },
   5: {
@@ -56,6 +61,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#a78bfa',
     rarity: 'Very Rare',
     weight: 4,
+    fireDrain: 1.45,
     summary: 'Rare piercing beam. Aim carefully around pickups!',
   },
   6: {
@@ -64,6 +70,7 @@ const WEAPONS: Record<WeaponId, WeaponDef> = {
     color: '#fb7185',
     rarity: 'Rare',
     weight: 8,
+    fireDrain: 1.9,
     summary: 'Shockwave ring. Wait before pulsing near pickups!',
   },
 };
@@ -95,8 +102,9 @@ const START_Y = ARENA_H / 2;
 const PLAYER_R = 13;
 const PLAYER_SPEED = 94;
 const MAX_HP = 5;
-const SWAP_MIN = 5.5;
-const SWAP_MAX = 8.5;
+const SWAP_MIN = 10.0;
+const SWAP_MAX = 13.0;
+const IDLE_SWAP_DRAIN_RATE = 0.65;
 const ROLL_ANIM_TIME = 0.48;
 const BEST_SCORE_KEY = 'portfolio_dice_game_best';
 const CARDINAL_DIRS: readonly [number, number][] = [
@@ -228,6 +236,7 @@ interface GameState {
   fireCooldown: number;
   spawnTimer: number;
   pickupTimer: number;
+  lastWave: number;
   shieldTimer: number;
   overclockTimer: number;
   swordAngle: number;
@@ -288,8 +297,9 @@ function createInitialState(): GameState {
     fireHeld: false,
     fireBufferTimer: 0,
     fireCooldown: 0,
-    spawnTimer: 0.6,
+    spawnTimer: 0.9,
     pickupTimer: 5.0,
+    lastWave: 1,
     shieldTimer: 0,
     overclockTimer: 0,
     swordAngle: 0,
@@ -792,11 +802,10 @@ const App: React.FC = () => {
 
     const spawnEnemy = (s: GameState) => {
       const wave = Math.floor(s.elapsed / 15) + 1;
-      const rolePool: GhostRole[] = ['blinky', 'pinky', 'clyde'];
-      if (wave >= 2) rolePool.push('inky');
+      const rolePool: GhostRole[] = wave === 1 ? ['blinky', 'clyde'] : ['blinky', 'pinky', 'clyde', 'inky'];
       const role = rolePool[(s.nextEnemyId - 1) % rolePool.length];
       const meta = ROLE_META[role];
-      const speedScale = 1 + Math.min(0.65, (wave - 1) * 0.08);
+      const speedScale = wave === 1 ? 0.82 : 1 + Math.min(0.65, (wave - 2) * 0.09);
       const [spawnCol, spawnRow] = pickEdgeSpawn(s);
       const [sx, sy] = tileCenter(spawnCol, spawnRow);
       const hp = meta.baseHp + Math.floor((wave - 1) / (role === 'inky' ? 2 : 4));
@@ -917,6 +926,7 @@ const App: React.FC = () => {
 
       if (s.weapon === 1) {
         s.fireCooldown = 0.3 * speedMult;
+        s.swapTimer = Math.max(0, s.swapTimer - WEAPONS[1].fireDrain);
         s.projectiles.push({
           x: s.playerX,
           y: s.playerY,
@@ -930,6 +940,7 @@ const App: React.FC = () => {
         });
       } else if (s.weapon === 2) {
         s.fireCooldown = 0.11 * speedMult;
+        s.swapTimer = Math.max(0, s.swapTimer - WEAPONS[2].fireDrain);
         const spread = (Math.random() - 0.5) * 0.3;
         s.projectiles.push({
           x: s.playerX,
@@ -944,6 +955,7 @@ const App: React.FC = () => {
         });
       } else if (s.weapon === 4) {
         s.fireCooldown = 0.45 * speedMult;
+        s.swapTimer = Math.max(0, s.swapTimer - WEAPONS[4].fireDrain);
         s.projectiles.push({
           x: s.playerX,
           y: s.playerY,
@@ -957,6 +969,7 @@ const App: React.FC = () => {
         });
       } else if (s.weapon === 5) {
         s.fireCooldown = 0.72 * speedMult;
+        s.swapTimer = Math.max(0, s.swapTimer - WEAPONS[5].fireDrain);
         const rayLen = 400;
         const x2 = s.playerX + Math.cos(baseAngle) * rayLen;
         const y2 = s.playerY + Math.sin(baseAngle) * rayLen;
@@ -976,6 +989,7 @@ const App: React.FC = () => {
         }
       } else if (s.weapon === 6) {
         s.fireCooldown = 1.1 * speedMult;
+        s.swapTimer = Math.max(0, s.swapTimer - WEAPONS[6].fireDrain);
         const blastR = 120;
         s.rings.push({
           x: s.playerX,
@@ -1050,7 +1064,7 @@ const App: React.FC = () => {
           syncHud(s);
         }
       } else {
-        s.swapTimer -= dt;
+        s.swapTimer -= dt * IDLE_SWAP_DRAIN_RATE;
         if (s.swapTimer <= 0) {
           s.rolling = true;
           s.rollTimer = ROLL_ANIM_TIME;
@@ -1060,14 +1074,31 @@ const App: React.FC = () => {
         }
       }
 
-      // Enemy & pickup spawning
+      // Enemy & pickup spawning (gentle Wave 1, horde starts Wave 2)
       const wave = Math.floor(s.elapsed / 15) + 1;
-      const spawnInterval = Math.max(0.5, 1.38 - (wave - 1) * 0.1);
+      if (wave > s.lastWave) {
+        s.lastWave = wave;
+        addText(
+          s,
+          s.playerX,
+          Math.max(24, s.playerY - 26),
+          wave === 2 ? 'WAVE 2 - HORDE!' : `WAVE ${wave}`,
+          '#fbbf24'
+        );
+      }
+      const spawnInterval =
+        wave === 1 ? 2.0 : Math.max(0.45, 1.15 - (wave - 2) * 0.11);
       s.spawnTimer -= dt;
       if (s.spawnTimer <= 0) {
         s.spawnTimer = spawnInterval;
-        spawnEnemy(s);
-        if (wave >= 3 && Math.random() < 0.32) spawnEnemy(s);
+        if (wave === 1) {
+          if (s.enemies.length < 5) spawnEnemy(s);
+        } else {
+          spawnEnemy(s);
+          if (Math.random() < Math.min(0.6, 0.22 + (wave - 2) * 0.1)) {
+            spawnEnemy(s);
+          }
+        }
       }
 
       s.pickupTimer -= dt;
@@ -1081,6 +1112,7 @@ const App: React.FC = () => {
       if (s.weapon === 3) {
         if (wantsFire) {
           s.swordAngle += dt * (s.overclockTimer > 0 ? 11.2 : 7.8);
+          s.swapTimer = Math.max(0, s.swapTimer - dt * WEAPONS[3].fireDrain);
           const swordLen = 68;
           const sx = s.playerX + Math.cos(s.swordAngle) * swordLen;
           const sy = s.playerY + Math.sin(s.swordAngle) * swordLen;
@@ -1606,7 +1638,7 @@ const App: React.FC = () => {
     <div className="game-section">
       <h2>Dice Defense</h2>
       <p className="game-subtitle">
-        Weapons swap randomly on a timer. Press Space (or hold Fire / touch the grid) to shoot, and release so you do not destroy health and powerups.
+        Weapons drain slowly while idle and faster as you fire, swapping on empty. Press Space (or hold Fire / touch the grid) to shoot, and release around pickups.
       </p>
 
       <div className="game-shell">

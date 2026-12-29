@@ -1,6 +1,6 @@
 # One Button Game (Dice Defense)
 
-A minimal 2D grid survival game controlled with a single input. Weapons swap automatically every 5.5 to 8.5 seconds via a weighted die roll, and you press or hold `Space` (or the Fire button / anywhere on the grid on a phone) to fire. Friendly health and powerups drift in among the enemies and shatter if you shoot them, so you have to time when to release Fire.
+A minimal 2D grid survival game controlled with a single input. Weapons swap via a weighted die roll whenever the meter empties (drains slowly while idle and faster with each shot fired or sword swing), and you press or hold `Space` (or the Fire button / anywhere on the grid on a phone) to fire. Friendly health and powerups drift in among the enemies and shatter if you shoot them, so you have to time when to release Fire.
 
 Live build: https://ankur2753.github.io/one-button-game/
 
@@ -30,7 +30,7 @@ Each automatic roll picks a different weapon using weighted odds (Laser Beam is 
 
 ## Enemy AI
 
-All enemy dots actively hunt the player from tile to tile on the 16x10 grid with soft separation so they spread out instead of stacking in corners:
+Wave 1 starts gently (slower Blinky and Clyde dots, max 5 on screen). Starting Wave 2, the full horde ramps up with all four roles, double spawns, and soft separation so dots spread out instead of stacking in corners:
 
 - **Coral (Blinky).** Targets the player's current tile.
 - **Pink (Pinky).** Leads 2 to 3 tiles ahead of the player and closes in directly when nearby.
